@@ -1468,7 +1468,12 @@ class VisualStudioLikeLinkerMixin(DynamicLinkerBase):
 
     def get_always_args(self) -> T.List[str]:
         parent = super().get_always_args()
-        return self._apply_prefix('/nologo') + parent
+        args = self._apply_prefix('/nologo') + parent
+        # The app CRT expects WindowsApp.lib, where the desktop CRT pulls in
+        # kernel32.lib. Always args, so link checks get them too.
+        if self.environment.machines[self.for_machine].is_uwp():
+            args += self._apply_prefix(['/APPCONTAINER', '/DEFAULTLIB:WindowsApp.lib'])
+        return args
 
     def get_search_args(self, dirname: str) -> T.List[str]:
         return self._apply_prefix('/LIBPATH:' + dirname)

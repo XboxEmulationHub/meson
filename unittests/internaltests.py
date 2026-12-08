@@ -27,7 +27,7 @@ import mesonbuild.environment
 import mesonbuild.modules.gnome
 import mesonbuild.scripts.env2mfile
 from mesonbuild import coredata
-from mesonbuild.compilers.c import ClangCCompiler, GnuCCompiler, VisualStudioCCompiler
+from mesonbuild.compilers.c import ClangCCompiler, ClangClCCompiler, GnuCCompiler, VisualStudioCCompiler
 from mesonbuild.compilers.compilers import Compiler, CompileCheckMode, ManyInOneLinkerOptionStyle
 from mesonbuild.compilers.cpp import VisualStudioCPPCompiler
 from mesonbuild.compilers.d import DmdDCompiler
@@ -76,6 +76,62 @@ class InternalTests(unittest.TestCase):
         self.assertFalse(machine('android', 'android').is_ohos())
         # A non-Android system with an 'ohos' subsystem is not OHOS either.
         self.assertFalse(machine('linux', 'ohos').is_ohos())
+
+    def test_machine_info_is_uwp(self):
+        def machine(system: str, subsystem: str) -> mesonbuild.envconfig.MachineInfo:
+            return mesonbuild.envconfig.MachineInfo(
+                system=system, cpu_family='x86_64', cpu='x86_64',
+                endian='little', kernel='nt', subsystem=subsystem)
+
+        # UWP is modelled as a Windows subsystem.
+        uwp = machine('windows', 'uwp')
+        self.assertTrue(uwp.is_uwp())
+        self.assertTrue(uwp.is_windows())
+
+        # Plain Windows is not UWP.
+        self.assertFalse(machine('windows', 'windows').is_uwp())
+        self.assertFalse(machine('windows', None).is_uwp())
+        # A non-Windows system with a 'uwp' subsystem is not UWP either.
+        self.assertFalse(machine('linux', 'uwp').is_uwp())
+
+    def test_uwp_args(self):
+        env = get_fake_env()
+        env.machines.host = mesonbuild.envconfig.MachineInfo(
+            'windows', 'x86_64', 'x86_64', 'little', 'nt', 'uwp')
+        env.add_lang_args('c', VisualStudioCCompiler, MachineChoice.HOST)
+        env.add_lang_args('cpp', VisualStudioCPPCompiler, MachineChoice.HOST)
+
+        msvc = VisualStudioCCompiler([], [], '20.00', MachineChoice.HOST, env, 'x64',
+                                     linker=linkers.MSVCDynamicLinker(env, MachineChoice.HOST, []))
+        clangcl = ClangClCCompiler([], '18.0.0', MachineChoice.HOST, env, 'x86_64',
+                                   linker=linkers.ClangClDynamicLinker(env, MachineChoice.HOST, []))
+        for cc in [msvc, clangcl]:
+            env.coredata.add_compiler_options(cc.get_options(), 'c', MachineChoice.HOST, '')
+            self.assertEqual(cc.get_options()[OptionKey('c_winlibs')].value, ['WindowsApp.lib'])
+
+            # Compiler checks must get the same args as targets
+            args = cc.build_wrapper_args(None, None, CompileCheckMode.COMPILE).to_native()
+            self.assertIn('/DWINAPI_FAMILY=WINAPI_FAMILY_APP', args)
+            self.assertNotIn('/APPCONTAINER', args)
+            args = cc.build_wrapper_args(None, None, CompileCheckMode.LINK).to_native()
+            self.assertIn('/DWINAPI_FAMILY=WINAPI_FAMILY_APP', args)
+            self.assertIn('/APPCONTAINER', args)
+            self.assertIn('/DEFAULTLIB:WindowsApp.lib', args)
+
+        cpp = VisualStudioCPPCompiler([], [], '20.00', MachineChoice.HOST, env, 'x64',
+                                      linker=linkers.MSVCDynamicLinker(env, MachineChoice.HOST, []))
+        self.assertEqual(cpp.get_options()[OptionKey('cpp_winlibs')].value, ['WindowsApp.lib'])
+
+        # The build machine is not UWP
+        cc = VisualStudioCCompiler([], [], '20.00', MachineChoice.BUILD, env, 'x64',
+                                   linker=linkers.MSVCDynamicLinker(env, MachineChoice.BUILD, []))
+        self.assertNotIn('/DWINAPI_FAMILY=WINAPI_FAMILY_APP', cc.get_always_args())
+        self.assertNotIn('/APPCONTAINER', cc.get_linker_always_args())
+
+        # Neither is desktop Windows
+        cc = self._fake_msvc_cc()
+        self.assertNotIn('/DWINAPI_FAMILY=WINAPI_FAMILY_APP', cc.get_always_args())
+        self.assertNotIn('/APPCONTAINER', cc.get_linker_always_args())
 
     def test_version_number(self):
         self.assertEqual(search_version('foobar 1.2.3'), '1.2.3')

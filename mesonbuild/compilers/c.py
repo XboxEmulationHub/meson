@@ -33,6 +33,7 @@ from .mixins.tasking import TaskingCompiler
 from .compilers import (
     gnu_winlibs,
     msvc_winlibs,
+    uwp_winlibs,
     Compiler,
 )
 
@@ -399,10 +400,11 @@ class VisualStudioLikeCCompilerMixin(CompilerMixinBase):
     def get_options(self) -> MutableKeyedOptionDictType:
         opts = super().get_options()
         key = self.form_compileropt_key('winlibs')
+        winlibs = uwp_winlibs if self.info.is_uwp() else msvc_winlibs
         opts[key] = options.UserStringArrayOption(
             self.make_option_name(key),
             'Standard Windows libraries to link against',
-            msvc_winlibs)
+            winlibs)
         return opts
 
     def get_option_link_args(self, target: 'BuildTarget', subproject: T.Optional[str] = None) -> T.List[str]:

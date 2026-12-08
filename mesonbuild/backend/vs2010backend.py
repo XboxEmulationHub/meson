@@ -163,6 +163,9 @@ class Vs2010Backend(backends.Backend):
     def get_target_private_dir(self, target: build.AnyTargetType) -> str:
         return os.path.join(self.get_target_dir(target), target.get_id())
 
+    def is_uwp_target(self, target: build.Target) -> bool:
+        return self.environment.machines[target.for_machine].is_uwp()
+
     def generate_genlist_for_target(
             self, genlist: build.GeneratedTypes,
             target: build.BuildTarget | build.CustomTarget,
@@ -619,7 +622,8 @@ class Vs2010Backend(backends.Backend):
     def quote_arguments(self, arr: list[str]) -> list[str]:
         return ['"%s"' % i for i in arr]
 
-    def add_project_reference(self, root: ET.Element, include: str, projid: str, link_outputs: bool = False) -> None:
+    def add_project_reference(self, root: ET.Element, include: str, projid: str, link_outputs: bool = False,
+                              is_uwp: bool = False) -> None:
         ig = ET.SubElement(root, 'ItemGroup')
         pref = ET.SubElement(ig, 'ProjectReference', Include=include)
         ET.SubElement(pref, 'Project').text = '{%s}' % projid
@@ -628,6 +632,9 @@ class Vs2010Backend(backends.Backend):
             # We only use the dependencies for ordering and link in the generated
             # objects and .lib files manually.
             ET.SubElement(pref, 'LinkLibraryDependencies').text = 'false'
+        if is_uwp:
+            # Otherwise MSBuild tries to copy a .winmd that we never generate.
+            ET.SubElement(pref, 'ReferenceOutputAssembly').text = 'false'
 
     def add_target_deps(self, root: ET.Element, target: build.Target) -> None:
         target_dict: T.Dict[str, build.Target] = {target.get_id(): target}
@@ -638,7 +645,7 @@ class Vs2010Backend(backends.Backend):
             relpath = self.get_target_dir_relative_to(dep, target)
             vcxproj = os.path.join(relpath, dep.get_id() + '.vcxproj')
             tid = self.environment.coredata.target_guids[dep.get_id()]
-            self.add_project_reference(root, vcxproj, tid)
+            self.add_project_reference(root, vcxproj, tid, is_uwp=self.is_uwp_target(target))
 
     def create_basic_project(self, target_name: str, *,
                              temp_dir: str,
@@ -647,7 +654,8 @@ class Vs2010Backend(backends.Backend):
                              target_ext: T.Optional[str] = None,
                              target_platform: T.Optional[str] = None,
                              gen_manifest: bool | T.Literal['embed'] = True,
-                             masm_type: T.Optional[T.Literal['masm', 'marmasm']] = None) -> T.Tuple[ET.Element, ET.Element]:
+                             masm_type: T.Optional[T.Literal['masm', 'marmasm']] = None,
+                             is_uwp: bool = False) -> T.Tuple[ET.Element, ET.Element]:
         root = ET.Element('Project', {'DefaultTargets': "Build",
                                       'ToolsVersion': '4.0',
                                       'xmlns': 'http://schemas.microsoft.com/developer/msbuild/2003'})
@@ -671,6 +679,15 @@ class Vs2010Backend(backends.Backend):
         guidelem.text = '{%s}' % guid
         kw = ET.SubElement(globalgroup, 'Keyword')
         kw.text = self.platform + 'Proj'
+        if is_uwp:
+            # ApplicationType must be set before Microsoft.Cpp.Default.props so
+            # MSBuild imports the Windows Store project properties.
+            ET.SubElement(globalgroup, 'AppContainerApplication').text = 'true'
+            ET.SubElement(globalgroup, 'ApplicationType').text = 'Windows Store'
+            ET.SubElement(globalgroup, 'ApplicationTypeRevision').text = '10.0'
+            if conftype == 'Application':
+                # Meson doesn't package apps.
+                ET.SubElement(globalgroup, 'AppxPackage').text = 'false'
 
         ET.SubElement(root, 'Import', Project=r'$(VCTargetsPath)\Microsoft.Cpp.Default.props')
 
@@ -1435,6 +1452,11 @@ class Vs2010Backend(backends.Backend):
         target_defines.append('%(PreprocessorDefinitions)')
         ET.SubElement(clconf, 'PreprocessorDefinitions').text = ';'.join(target_defines)
         ET.SubElement(clconf, 'FunctionLevelLinking').text = 'true'
+        if self.is_uwp_target(target):
+            # Windows Store projects default to C++/CX and pch.h. PCH, when
+            # used, is set per source file.
+            ET.SubElement(clconf, 'CompileAsWinRT').text = 'false'
+            ET.SubElement(clconf, 'PrecompiledHeader').text = 'NotUsing'
         # Warning level
         warning_level = T.cast('str', self.get_target_option(target, 'warning_level'))
         warning_level = 'EnableAllWarnings' if warning_level == 'everything' else 'Level' + str(1 + int(warning_level))
@@ -1480,6 +1502,9 @@ class Vs2010Backend(backends.Backend):
             self.generate_debug_information(link)
         else:
             ET.SubElement(link, 'GenerateDebugInformation').text = 'false'
+        if self.is_uwp_target(target) and not isinstance(target, build.StaticLibrary):
+            # No C++/CX, so no .winmd.
+            ET.SubElement(link, 'GenerateWindowsMetadata').text = 'false'
         if not isinstance(target, build.StaticLibrary):
             if isinstance(target, build.SharedModule):
                 extra_link_args += compiler.get_std_shared_module_link_args(target)
@@ -1557,7 +1582,8 @@ class Vs2010Backend(backends.Backend):
                 trelpath = self.get_target_dir_relative_to(t, target)
                 tvcxproj = os.path.join(trelpath, t.get_id() + '.vcxproj')
                 tid = self.environment.coredata.target_guids[t.get_id()]
-                self.add_project_reference(root, tvcxproj, tid, link_outputs=True)
+                self.add_project_reference(root, tvcxproj, tid, link_outputs=True,
+                                           is_uwp=self.is_uwp_target(target))
                 # Mark the dependency as already handled to not have
                 # multiple references to the same target.
                 self.handled_target_deps[target.get_id()].append(t.get_id())
@@ -1704,7 +1730,8 @@ class Vs2010Backend(backends.Backend):
                                                         target_ext=tfilename[1],
                                                         target_platform=platform,
                                                         gen_manifest=self.get_gen_manifest(target),
-                                                        masm_type=masm)
+                                                        masm_type=masm,
+                                                        is_uwp=self.is_uwp_target(target))
 
         generated_files, custom_target_output_files, generated_files_include_dirs = self.generate_custom_generator_commands(
             target, root)
@@ -2203,6 +2230,10 @@ class Vs2010Backend(backends.Backend):
     def get_gen_manifest(self, target: T.Optional[build.Target]) -> bool | T.Literal['embed']:
         if not isinstance(target, build.BuildTarget):
             return True
+        if isinstance(target, build.StaticLibrary) and self.is_uwp_target(target):
+            # lib.exe doesn't write a manifest, but Windows Store projects
+            # would still run mt.exe on one.
+            return False
 
         compiler = self._get_cl_compiler(target)
         link_args = compiler.compiler_args()

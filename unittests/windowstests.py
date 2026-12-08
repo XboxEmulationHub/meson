@@ -16,7 +16,7 @@ import mesonbuild.environment
 import mesonbuild.coredata
 import mesonbuild.modules.gnome
 from mesonbuild.mesonlib import (
-    MachineChoice, is_windows, is_cygwin, python_command, version_compare,
+    MachineChoice, is_windows, is_cygwin, join_args, python_command, version_compare,
     EnvironmentException
 )
 from mesonbuild.options import OptionKey
@@ -434,6 +434,40 @@ class WindowsTests(BasePlatformTests):
         self.new_builddir()
         self.init(testdir, extra_args=['-Db_vscrt=mtd'])
         sanitycheck_vscrt('/MTd')
+
+    def test_uwp_subsystem(self):
+        '''
+        Test that UWP flags are used for host targets and compiler checks,
+        but not for the build machine.
+        '''
+        env = get_fake_env()
+        cc = detect_c_compiler(env, MachineChoice.HOST)
+        if cc.get_argument_syntax() != 'msvc':
+            raise SkipTest('UWP needs an MSVC-like compiler')
+        testdir = os.path.join(self.unit_test_dir, '148 uwp subsystem')
+        self.meson_cross_files = [os.path.join(testdir, 'uwp.ini')]
+        self.init(testdir, override_envvars={'CC': join_args(cc.get_exelist())})
+
+        # Only host checks link in this project
+        checks = [c for c in self.get_meson_log_compiler_checks() if '/link' in c]
+        self.assertGreater(len(checks), 0)
+        for check in checks:
+            self.assertIn('/APPCONTAINER', check)
+            self.assertIn('/DEFAULTLIB:WindowsApp.lib', check)
+
+        self.build()
+        try:
+            import pefile
+        except ImportError:
+            if IS_CI:
+                raise
+            raise SkipTest('pefile module not found')
+        appcontainer = pefile.DLL_CHARACTERISTICS['IMAGE_DLLCHARACTERISTICS_APPCONTAINER']
+        for exe, expected in [('app.exe', True), ('tool.exe', False)]:
+            pe = pefile.PE(os.path.join(self.builddir, exe), fast_load=True)
+            flags = pe.OPTIONAL_HEADER.DllCharacteristics
+            pe.close()
+            self.assertEqual(bool(flags & appcontainer), expected, msg=exe)
 
     def test_modules(self):
         if self.backend is not Backend.ninja:

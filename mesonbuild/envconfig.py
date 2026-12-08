@@ -354,6 +354,14 @@ class MachineInfo(HoldableObject):
         """
         return self.is_android() and self.subsystem == 'ohos'
 
+    def is_uwp(self) -> bool:
+        """
+        Machine is UWP?
+
+        UWP is a Windows subsystem: system = 'windows', subsystem = 'uwp'.
+        """
+        return self.is_windows() and self.subsystem == 'uwp'
+
     def is_haiku(self) -> bool:
         """
         Machine is Haiku?

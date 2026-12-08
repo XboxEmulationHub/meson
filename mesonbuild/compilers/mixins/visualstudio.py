@@ -121,6 +121,10 @@ class VisualStudioLikeCompiler(Compiler, metaclass=mesonlib.SimpleABC):
             self.base_options.add(OptionKey('b_sanitize'))
         assert self.linker is not None
         self.linker.machine = self.machine
+        # In always_args so compiler checks get it too. Copy the list so we
+        # don't mutate class constant state.
+        if self.info.is_uwp():
+            self.always_args = self.always_args + ['/DWINAPI_FAMILY=WINAPI_FAMILY_APP']
 
     # Override CCompiler.get_always_args
     def get_always_args(self) -> T.List[str]:
